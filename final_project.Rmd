@@ -1,0 +1,225 @@
+---
+title: "Final_Project"
+author: "bryan"
+date: "2025-07-16"
+output: html_document
+---
+
+# Introduction
+
+This analysis explores advanced customer segmentation for Amazon behavioral data. We perform exploratory data analysis (EDA), preprocessing, and K-Means clustering to segment customers based on shopping behaviors.
+
+---
+
+# 1. Load Libraries
+
+We begin by loading all necessary R packages for data manipulation, visualization, clustering, and evaluation.
+
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(caret)
+library(xgboost)
+library(pROC)
+library(dplyr)
+library(ggplot2)
+library(ggcorrplot)
+library(cluster)       
+library(factoextra)    
+library(NbClust)        
+library(Rtsne)
+```
+
+# 2. Load Dataset
+
+We read in the Amazon customer behavior data from CSV.
+
+```{r}
+data <- read.csv("C:\\Users\\Bryan\\Documents\\NJU S2\\Semester 2\\Data Science with R\\final project\\amazon_behavior_data_2024.csv")
+
+```
+
+# 3. Exploratory Data Analysis (EDA)
+
+We inspect the structure and summary of the dataset, check for missing values, and review column names.
+
+```{r}
+glimpse(data)
+summary(data)
+anyNA(data)
+colnames(data)
+
+```
+We also tried to see the feature distribution and the correlation using heatmaps
+```{r}
+data <- data %>%
+  mutate_if(is.character, ~ as.numeric(as.factor(.)))
+
+
+data %>%
+  select(Purchase_Frequency, Cart_Completion_Frequency, Shopping_Satisfaction) %>%
+  gather() %>%
+  ggplot(aes(value)) +
+  facet_wrap(~ key, scales = "free") +
+  geom_histogram(bins = 30, fill = "skyblue", color = "white")
+
+```
+```{r corr-plot, fig.width=16, fig.height=12}
+# Compute correlation matrix
+numeric_data <- data %>% select(where(is.numeric))
+corr_matrix <- cor(numeric_data, use = "complete.obs")
+
+# Create readable correlation plot
+ggcorrplot(
+  corr_matrix,
+  hc.order = TRUE,
+  type = "lower",
+  lab = TRUE,
+  lab_size = 2.5,        # Smaller text labels inside boxes
+  tl.cex = 8,             # Axis label size
+  tl.srt = 45,            # Tilt labels to 45 degrees
+  colors = c("blue", "white", "red"),
+  outline.color = "gray"
+)
+
+
+```
+
+# 4. Feature Engineering
+# 4.1 Age Categorization
+
+We create age categories for segmentation analysis.
+
+```{r}
+bins <- c(0, 20, 30, 40, 50, Inf)
+labels <- c("15-25", "25-35", "35-45", "45-55", "55+")
+data$Age_Category <- cut(data$age, breaks = bins, labels = labels, right = FALSE)
+
+```
+
+# 4.2 Convert Categorical Variables to Numeric
+
+We convert relevant categorical variables into numeric factors.
+
+```{r}
+categorical_cols <- c(
+  "age", "Gender", "Purchase_Categories", "Purchase_Frequency",
+  "Personalized_Recommendation_Frequency", "Recommendation_Helpfulness",
+  "Browsing_Frequency", "Product_Search_Method", "Search_Result_Exploration",
+  "Add_to_Cart_Browsing", "Cart_Completion_Frequency", "Cart_Abandonment_Factors",
+  "Saveforlater_Frequency", "Review_Left", "Review_Reliability",
+  "Review_Helpfulness", "Service_Appreciation", "Improvement_Areas"
+)
+
+data[categorical_cols] <- data[categorical_cols] %>%
+  mutate_all(~ as.numeric(as.factor(.)))
+```
+
+# 5. Advanced Customer Segmentation
+
+We perform K-Means clustering to segment customers.
+
+
+# 5.1 Select Clustering Features
+
+We select behavioral variables relevant for clustering.
+
+```{r}
+cluster_data <- data %>%
+  select(
+    Purchase_Frequency, Cart_Completion_Frequency, Cart_Abandonment_Factors,
+    Browsing_Frequency, Review_Left, Review_Reliability, Shopping_Satisfaction
+  ) %>%
+  na.omit()
+```
+
+# 5.2 Scale the Data
+
+Clustering requires scaled data.
+
+```{r}
+scaled_cluster_data <- scale(cluster_data)
+```
+
+# 5.3 Determine Optimal Number of Clusters
+
+We use the Elbow Method, Silhouette Method, and NbClust to find the best k.
+
+```{r}
+fviz_nbclust(scaled_cluster_data, kmeans, method = "wss") + labs(title = "Elbow Method")
+fviz_nbclust(scaled_cluster_data, kmeans, method = "silhouette") + labs(title = "Silhouette Method")
+set.seed(123)
+nb <- NbClust(scaled_cluster_data, min.nc = 2, max.nc = 6, method = "kmeans")
+```
+
+```{r}
+table(nb$Best.n[1, ])  # Shows votes for each k
+
+```
+
+# 5.4 K-Means Clustering
+
+We perform K-Means clustering with k = 3 (or as determined).
+
+```{r}
+set.seed(123)
+k <- 3
+kmeans_result <- kmeans(scaled_cluster_data, centers = k, nstart = 25)
+data$Cluster <- factor(kmeans_result$cluster)
+
+```
+
+# 5.5 Cluster Visualization
+
+We visualize clusters in 2D using PCA.
+
+```{r}
+fviz_cluster(
+  kmeans_result,
+  data = scaled_cluster_data,
+  ellipse.type = "euclid",
+  geom = "point",
+  palette = "jco",
+  ggtheme = theme_minimal()
+)
+```
+
+# 5.6 Cluster Profiling
+
+We summarize key behavioral features by cluster.
+
+```{r}
+cluster_summary <- data %>%
+  group_by(Cluster) %>%
+  summarise(across(
+    c(Purchase_Frequency, Cart_Completion_Frequency, Cart_Abandonment_Factors,
+      Browsing_Frequency, Review_Left, Review_Reliability, Shopping_Satisfaction),
+    list(mean = mean, sd = sd)
+  ))
+
+print(cluster_summary)
+
+```
+
+```{r}
+library(reshape2)
+melted_summary <- melt(cluster_summary, id.vars = "Cluster")
+ggplot(melted_summary, aes(x = variable, y = value, fill = Cluster)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  theme_minimal() + coord_flip() + labs(title = "Behavioral Feature Means by Cluster")
+
+```
+
+5.7 Silhouette Score
+
+We compute the average silhouette width to evaluate cluster quality.
+
+```{r}
+silhouette_score <- silhouette(kmeans_result$cluster, dist(scaled_cluster_data))
+mean(silhouette_score[, 3])
+
+```
+
+```{r}
+plot(silhouette_score, col = 2:4, border = NA)
+
+```
